@@ -2,12 +2,11 @@
 
 import logging
 from abc import ABC, abstractmethod
-from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 
-from .models import Priority, Ticket
+from crm_system_informatika.models import Priority, Status, Ticket
 
 logger = logging.getLogger(__name__)
 
@@ -64,41 +63,58 @@ class ActivityLogObserver(BaseTicketObserver):
 
 
 class HighPriorityAlertObserver(BaseTicketObserver):
-    """Наблюдатель, формирующий оповещения операторов о срочных заявках."""
+    """Наблюдатель, формирующий актуальные оповещения операторов о срочных заявках."""
 
     ALERT_PRIORITIES: frozenset[Priority] = frozenset(
         {Priority.HIGH, Priority.CRITICAL}
     )
+    INACTIVE_STATUSES: frozenset[Status] = frozenset(
+        {Status.RESOLVED, Status.CLOSED}
+    )
 
     def __init__(self, max_alerts: int = 10) -> None:
-        """Инициализировать буфер последних оповещений."""
-        self._alerts: deque[OperatorAlert] = deque(maxlen=max_alerts)
+        """Инициализировать хранилище активных оповещений по ID заявки."""
+        self._max_alerts = max_alerts
+        self._alerts: dict[int, OperatorAlert] = {}
 
     def update(self, event: TicketEvent) -> None:
-        """Сохранить оповещение при создании или повышении приоритета до высокого."""
-        if event.event_type not in {
+        """Создать, обновить или удалить оповещение в зависимости от приоритета и статуса."""
+        ticket = event.ticket
+
+        # Если заявка решена/закрыта или её приоритет стал ниже Высокого — удаляем оповещение
+        if (
+            ticket.status in self.INACTIVE_STATUSES
+            or ticket.priority not in self.ALERT_PRIORITIES
+        ):
+            self._alerts.pop(ticket.id, None)
+            return
+
+        # При создании или смене приоритета на Высокий/Наивысший — обновляем запись по ticket.id
+        if event.event_type in {
             TicketEventType.CREATED,
             TicketEventType.PRIORITY_OVERRIDDEN,
         }:
-            return
-        if event.ticket.priority not in self.ALERT_PRIORITIES:
-            return
+            # Удаляем старое уведомление по этой заявке, чтобы новое встало наверх
+            self._alerts.pop(ticket.id, None)
+            self._alerts[ticket.id] = OperatorAlert(
+                ticket_id=ticket.id,
+                title=ticket.title,
+                priority=ticket.priority,
+                message=(
+                    f"Заявка #{ticket.id} требует внимания: "
+                    f"приоритет «{ticket.priority.value}»."
+                ),
+                created_at=datetime.now(timezone.utc),
+            )
 
-        alert = OperatorAlert(
-            ticket_id=event.ticket.id,
-            title=event.ticket.title,
-            priority=event.ticket.priority,
-            message=(
-                f"Заявка #{event.ticket.id} требует внимания: "
-                f"приоритет «{event.ticket.priority.value}»."
-            ),
-            created_at=datetime.now(timezone.utc),
-        )
-        self._alerts.appendleft(alert)
+            # Ограничиваем размер буфера
+            while len(self._alerts) > self._max_alerts:
+                oldest_ticket_id = next(iter(self._alerts))
+                del self._alerts[oldest_ticket_id]
 
     def get_recent_alerts(self) -> list[OperatorAlert]:
-        """Вернуть актуальный список оповещений для панели оператора."""
-        return list(self._alerts)
+        """Вернуть актуальный список оповещений (от новых к старым)."""
+        return list(reversed(self._alerts.values()))
 
 
 class TicketEventPublisher:
