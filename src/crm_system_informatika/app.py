@@ -1,18 +1,23 @@
 """Фабрика FastAPI-приложения с регистрацией роутеров и обработчиков ошибок."""
 
 import logging
+from typing import Annotated
 
-from fastapi import FastAPI, Request, status
+from fastapi import Depends, FastAPI, Request, status
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
-from .api.routes import router as api_router
-from .configs.settings import settings
-from .exceptions import (
+from crm_system_informatika.api.routes import router as api_router
+from crm_system_informatika.configs.settings import settings
+from crm_system_informatika.database.session import get_session
+from crm_system_informatika.dtos.responses import HealthResponse
+from crm_system_informatika.exceptions import (
     DomainValidationError,
     InvalidStatusTransitionError,
     TicketNotFoundError,
 )
-from .web.routes import router as web_router
+from crm_system_informatika.web.routes import router as web_router
 
 
 def create_app() -> FastAPI:
@@ -27,6 +32,24 @@ def create_app() -> FastAPI:
         version="0.2.0",
         description="REST API и веб-интерфейс CRM-системы с ИИ-приоритизацией заявок.",
     )
+
+    @application.get(
+        "/health",
+        response_model=HealthResponse,
+        tags=["Health"],
+        summary="Проверка состояния сервиса",
+        description="Проверяет работоспособность приложения и подключение к СУБД PostgreSQL.",
+    )
+    def root_healthcheck(
+        session: Annotated[Session, Depends(get_session)],
+    ) -> HealthResponse:
+        """Корневой эндпоинт диагностики состояния сервиса."""
+        session.execute(text("SELECT 1"))
+        return HealthResponse(
+            status="ok",
+            database="connected",
+            classifier_strategy=settings.classifier_strategy,
+        )
 
     @application.exception_handler(TicketNotFoundError)
     async def handle_not_found(
